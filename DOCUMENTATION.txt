@@ -1,0 +1,309 @@
+================================================================================
+HUFFSTREAM - COMPLETE ARCHITECTURE, FILE/FOLDER REFERENCE & BUILD GUIDE
+================================================================================
+
+Project Root:
+  C:\Users\Rajat\.gemini\antigravity\scratch\huffstream
+
+--------------------------------------------------------------------------------
+1. SYSTEM ARCHITECTURE OVERVIEW
+--------------------------------------------------------------------------------
+HuffStream is a three-layer streaming compression platform engineered for O(1)
+server memory usage under concurrent multi-megabyte HTTP uploads:
+
+  [1] CLIENT LAYER (Browser UI - web/)
+      - 2-section SaaS dashboard (Section 1: Stream Console; Section 2: Analytics
+        & Transfer Log).
+      - Uses XMLHttpRequest + FormData for multipart chunked uploads so upload
+        progress, HEADERS_RECEIVED telemetry parsing (X-Huff-* headers), and
+        blob download progress all stream cleanly.
+
+  [2] SERVER LAYER (cpp-httplib - src/server_main.cpp + include/scoped_temp_file.hpp)
+      - httplib::ContentReader streams incoming multipart or raw HTTP request
+        chunks directly into UUID-named temporary files on disk (O(1) RAM).
+      - ScopedTempFile uses RAII so temp files are automatically deleted when
+        handlers return, throw exceptions, or finish streaming responses.
+      - httplib::Response::set_content_provider streams the output file back
+        to the client in 64KB chunks (O(1) RAM) and releases the temp file in
+        the resource_releaser callback.
+
+  [3] HARDENED ENGINE LAYER (C++17 - include/huff_engine.hpp + src/huff_engine.cpp)
+      - Pass 1 streams the input file in 64KB chunks to compute exact byte
+        frequencies, unique symbol count, original_size, and IEEE CRC32.
+      - Contiguous array arena (511 nodes for 256 symbols; 2*N - 1 nodes for
+        generalized alphabets) + deterministic tie-breaker min-heap builds
+        canonical Huffman code lengths capped at 32 bits via Kraft redistribution.
+      - Pre-Calculation Check selects the smallest valid mode BEFORE writing the
+        output file:
+          * Mode 0x02 (RleFastPath): single unique symbol and 19 < original_size.
+          * Mode 0x03 (Lz77CanonicalHuffman): 64KB sliding-window hash-chain LZ77
+            + two-table Canonical Huffman (284 lit/len + 32 dist symbols) when
+            smaller than Mode 0x01 and original_size.
+          * Mode 0x01 (CanonicalHuffman): order-0 256-symbol Canonical Huffman
+            when smaller than original_size.
+          * Mode 0x00 (RawStore): 0-byte, 1-byte, or incompressible inputs where
+            compressed output would be >= original_size.
+      - 64-bit register BitWriter and BitReader perform MSB-first bitwise packing
+        in uint64_t registers backed by 64KB buffers (zero std::string bit ops).
+
+
+--------------------------------------------------------------------------------
+2. FOLDER-BY-FOLDER BREAKDOWN & WHY EACH EXISTS
+--------------------------------------------------------------------------------
+
+include/
+  Why used: Holds public C++17 header interfaces and header-only RAII utilities
+  shared across both the HTTP server executable and the C++ unit test binary.
+  Separating headers from .cpp files allows engine_unit_tests.exe to compile
+  and test HardenedEngine and ScopedTempFile directly without linking cpp-httplib.
+
+src/
+  Why used: Contains compiled C++17 implementation units (.cpp) for the core
+  compression engine and the HTTP server entrypoint. Keeps heavy compression
+  internals (arena nodes, bit buffers, LZ77 hash chains) isolated from HTTP
+  routing logic.
+
+third_party/
+  Why used: Stores external single-header dependencies (httplib.h) separately
+  from project-authored code so third-party updates and compiler include paths
+  stay clean and self-contained.
+
+web/
+  Why used: Holds static frontend assets (HTML, CSS, JS) mounted at "/" by
+  huffstream_server.exe (--web-dir). Keeping UI files on disk lets you iterate
+  on layout and styling without recompiling the C++ server.
+
+tests/
+  Why used: Houses both native C++ engine unit tests (fast boundary/algorithm
+  checks) and the Python end-to-end HTTP torture test suite (multi-MB payloads,
+  10 concurrent uploads, error handling, and temp-directory leak assertions).
+
+
+--------------------------------------------------------------------------------
+3. FILE-BY-FILE REFERENCE & WHY EACH FILE IS USED
+--------------------------------------------------------------------------------
+
+--- Root Directory Files ---
+
+build.ps1
+  What it is: PowerShell build script for Windows MinGW/UCRT64 g++.
+  Why used: Automates compiling both huffstream_server.exe (with Winsock2
+  -lws2_32 and -pthread) and engine_unit_tests.exe with consistent -std=c++17
+  -O2 -Wall -Wextra flags and include paths.
+
+README.md
+  What it is: Markdown project overview for GitHub/repository readers.
+  Why used: Summarizes the architecture diagram, 18-byte container header,
+  modes 0x00-0x03, HTTP API, build/run commands, and observed benchmark numbers.
+
+DOCUMENTATION.txt
+  What it is: This plain-text engineering reference and step-by-step guide.
+  Why used: Documents the exact purpose of every folder/file and provides a
+  complete walkthrough for building and testing the project from scratch.
+
+.gitignore
+  What it is: Git ignore specification.
+  Why used: Prevents committing compiled binaries/objects (*.exe, *.o, *.obj,
+  *.out, *.pdb, *.ilk), temporary/test artifacts (*.lztok, *.huff, *.tmp,
+  temp/, __pycache__/, .pytest_cache/), and editor/OS files (.vs/, .vscode/,
+  .idea/, Thumbs.db, desktop.ini).
+
+huffstream_server.exe  (generated build output, ignored by git)
+  What it is: Compiled HTTP streaming server executable.
+  Why used: Serves the browser UI and executes /api/health, /api/compress, and
+  /api/decompress requests concurrently.
+
+engine_unit_tests.exe  (generated build output, ignored by git)
+  What it is: Compiled native C++17 unit test executable.
+  Why used: Verifies HardenedEngine directly on boundary cases without HTTP.
+
+--- include/ ---
+
+include/huff_engine.hpp
+  What it is: Public C++17 API for the compression engine.
+  Key symbols:
+    - enum class Mode : uint8_t (RawStore=0x00, CanonicalHuffman=0x01,
+      RleFastPath=0x02, Lz77CanonicalHuffman=0x03)
+    - Constants: kChunkSize (65536), kMaxCodeBits (32), kFormatVersion (0x01),
+      kHeaderSize (18)
+    - Structs: CompressionStats, DecompressionStats
+    - Functions: mode_to_string(), compute_crc32_update()
+    - Class: HardenedEngine::compress_file(), HardenedEngine::decompress_file()
+  Why used: Defines the strict contract between the compression engine, the
+  HTTP server, and unit tests.
+
+include/scoped_temp_file.hpp
+  What it is: Header-only UUID v4 temporary file manager.
+  Key symbols:
+    - generate_uuid_v4(): thread-local mt19937_64 seeded via random_device
+      producing RFC 4122 UUIDs so concurrent uploads never collide.
+    - class ScopedTempFile: non-copyable, movable RAII wrapper with
+      open_for_write(), write_chunk(), close_writer(), cleanup_now(), and
+      ~ScopedTempFile() noexcept automatic disk removal.
+  Why used: Guarantees zero leaked temporary files on normal completion,
+  exceptions, or aborted HTTP transfers.
+
+--- src/ ---
+
+src/huff_engine.cpp
+  What it is: Core C++17 implementation of all 4 container modes and streaming
+  bit-level I/O.
+  Key internal components:
+    - ScopedFile: Unicode-safe (_wfopen on Windows) RAII FILE* wrapper.
+    - BitWriter / BitReader: 64-bit register (uint64_t) MSB-first bit packers
+      backed by 64KB byte buffers (zero string allocations).
+    - compute_code_lengths<AlphabetSize>(): Contiguous (2*N - 1)-node ArenaNode
+      array, deterministic NodeGreater tie-breaker (freq -> min_symbol -> index),
+      iterative depth walk, and Kraft-preserving 32-bit length limiting.
+    - build_canonical_codes / build_decoder_tables / decode_canonical_symbol:
+      Canonical code assignment and Kraft-validated decoding.
+    - Lz77StreamTokenizer: 64KB sliding history window + 16,384-bucket 3-byte
+      hash-chain matcher (kMaxChain=32) streaming compact tokens into a
+      TempPathGuard-protected .lztok file while counting frequencies.
+    - HardenedEngine::compress_file & decompress_file: 18-byte container I/O,
+      pre-calculation mode selection, trailing-byte rejection, and CRC32 check.
+  Why used: Provides high compression ratios (especially Mode 0x03 on JSON/logs
+  and Mode 0x02 on uniform runs) with deterministic tree output and bounded RAM.
+
+src/server_main.cpp
+  What it is: Streaming HTTP server entrypoint built on cpp-httplib.
+  Key details:
+    - Defines _WIN32_WINNT 0x0A00 (required by cpp-httplib on Windows MinGW).
+    - Sets CPPHTTPLIB_THREAD_POOL_COUNT=16, 1GB max payload, 120s timeouts.
+    - CLI flags: --host, --port, --web-dir, --temp-dir.
+    - receive_streamed_upload(): Uses httplib::ContentReader with two lambdas
+      (FormDataHeader + ContentReceiver) for multipart uploads or raw body
+      streaming directly into ScopedTempFile.
+    - attach_disk_stream_provider(): Uses res.set_content_provider() to stream
+      compressed/decompressed files from disk in 64KB chunks and cleans up
+      the shared ScopedTempFile in resource_releaser.
+    - Emits telemetry headers (X-Huff-Mode, X-Huff-Mode-Code, X-Original-Size,
+      X-Compressed-Size, X-Output-Size, X-Compression-Ratio, X-Unique-Symbols,
+      X-CRC32, X-Elapsed-Ms) and Access-Control-Expose-Headers.
+  Why used: Bridges browser uploads and the HardenedEngine with O(1) RAM.
+
+--- third_party/ ---
+
+third_party/httplib.h
+  What it is: Upstream single-header yhirose/cpp-httplib C++ HTTP server library.
+  Why used: Provides multi-threaded HTTP/1.1 parsing, multipart streaming via
+  ContentReader, and chunked/length-known disk streaming via DataSink without
+  requiring CMake or external Boost/OpenSSL build trees.
+
+--- web/ ---
+
+web/index.html
+  What it is: Two-section SaaS web interface markup.
+  Why used: Provides Section 1 (#sectionOne: sticky sidebar, topbar search, 4
+  KPI cards, file dropzone, progress bars, reduction donut gauge, live telemetry
+  header inspector, scroll-down cue) and Section 2 (#sectionTwo: Space Saved
+  bar chart and Transfer Log audit table).
+
+web/styles.css
+  What it is: Light-mode SaaS dashboard stylesheet.
+  Why used: Implements the sticky sidebar, emerald primary CTAs, 4 colored
+  top-accent KPI cards (purple, amber, magenta, cyan), purple telemetry banner,
+  SVG donut styling, green bar chart, and smooth Section 2 scroll-reveal CSS.
+
+web/app.js
+  What it is: Vanilla JavaScript client controller.
+  Why used: Handles file drag/drop, multipart XMLHttpRequest streaming,
+  upload/download progress bars, real-time HEADERS_RECEIVED parsing of X-Huff-*
+  telemetry headers, SVG donut and bar-chart updates, IntersectionObserver
+  scroll reveal for Section 2, live search filtering, and blob downloads.
+
+--- tests/ ---
+
+tests/engine_unit_tests.cpp
+  What it is: Standalone C++17 engine verification suite.
+  Why used: Directly tests compress_file() + decompress_file() round-trips for:
+    1. 0-byte file (Mode 0x00)
+    2. 1-byte file (Mode 0x00)
+    3. 1MB single-symbol 'A's (Mode 0x02 RLE Fast-Path)
+    4. 256KB random binary (Mode 0x00 Raw Store)
+    5. 180KB skewed i.i.d. bytes (Mode 0x01 Canonical Huffman)
+    6. 250KB repeated JSON across >3x 64KB windows (Mode 0x03 LZ77+Huffman)
+    7. All-256-symbol skewed input exercising the 511-node arena
+
+tests/torture_test.py
+  What it is: Automated Python end-to-end integration and stress test script.
+  Why used: Spawns huffstream_server.exe on port 18089 with an isolated
+  --temp-dir, verifies GET / (Web UI), tests 0-byte, 1-byte, 10MB 'A's, 2MB
+  random binary, 512KB i.i.d. skewed binary, 1MB structured JSON, runs 10
+  concurrent multi-MB multipart upload/decompress round-trips with SHA-256
+  validation, checks HTTP 400 rejection of corrupt containers, and asserts
+  0 leaked temp files in --temp-dir upon completion.
+
+
+--------------------------------------------------------------------------------
+4. STEP-BY-STEP GUIDE TO BUILDING & RUNNING THE PROJECT
+--------------------------------------------------------------------------------
+
+STEP 1: Verify Prerequisites (Windows)
+  1. Ensure MSYS2 UCRT64 g++ (C++17+) is installed and on PATH:
+       g++ --version
+  2. Ensure Python 3.x and the `requests` library are installed:
+       python --version
+       python -c "import requests; print('requests ok')"
+     (If `requests` is missing, install it with: pip install requests)
+  3. Ensure curl.exe is available (built into Windows 10/11) if you ever need
+     to re-download third_party/httplib.h.
+
+STEP 2: Prepare the Directory & Third-Party Header (if starting fresh)
+  1. Open PowerShell in your target workspace directory:
+       cd C:\Users\Rajat\.gemini\antigravity\scratch\huffstream
+  2. Ensure subfolders exist:
+       New-Item -ItemType Directory -Force include, src, third_party, web, tests
+  3. If third_party\httplib.h is not present, download cpp-httplib:
+       curl.exe -L --fail -o third_party\httplib.h https://raw.githubusercontent.com/yhirose/cpp-httplib/master/httplib.h
+
+STEP 3: Build Both Executables
+  Option A (Recommended - using build.ps1):
+       powershell -ExecutionPolicy Bypass -File .\build.ps1
+
+  Option B (Manual g++ commands):
+    1. Compile the streaming HTTP server:
+       g++ -std=c++17 -O2 -Wall -Wextra -Iinclude -Ithird_party src\huff_engine.cpp src\server_main.cpp -o huffstream_server.exe -lws2_32 -pthread
+    2. Compile the C++ engine unit tests:
+       g++ -std=c++17 -O2 -Wall -Wextra -Iinclude src\huff_engine.cpp tests\engine_unit_tests.cpp -o engine_unit_tests.exe
+
+  Note on Windows: src/server_main.cpp defines _WIN32_WINNT=0x0A00 before
+  including httplib.h so MinGW targets Windows 10+ socket APIs cleanly.
+
+STEP 4: Run the Verification Suites
+  1. Run C++ engine unit tests:
+       .\engine_unit_tests.exe
+     Expected output: All 7 [PASS] lines ending with "All C++ unit tests passed!"
+
+  2. Run the Python HTTP torture & concurrency suite:
+       python .\tests\torture_test.py
+     Expected output:
+       - Web UI index.html served (HTTP 200)
+       - zero_byte.bin (0x00), one_byte.bin (0x00), ten_mb_AAA.bin (0x02),
+         random_2mb.bin (0x00), iid_skewed_512k.bin (0x01), structured_1mb.json (0x03)
+       - 10 concurrent upload/decompress round-trips passing SHA-256 check
+       - Corrupt container rejected cleanly (HTTP 400)
+       - Zero leaked temp files verified
+       - "ALL TORTURE TESTS PASSED SUCCESSFULLY!"
+
+STEP 5: Launch the Server & Use the Browser UI
+  1. Start the server:
+       .\huffstream_server.exe --host 127.0.0.1 --port 8080 --web-dir .\web
+     (Optional flag: --temp-dir <path> to override system temp directory)
+
+  2. Open your browser to:
+       http://127.0.0.1:8080/
+
+  3. Test in the UI:
+     - Section 1 (Stream Console): Drop any file, click "Compress & Stream",
+       watch upload/download progress bars, inspect parsed X-Huff-* telemetry
+       headers and the reduction donut gauge, then click "Download Result".
+     - Section 2 (Analytics & Transfer Log): Scroll down (or click the
+       "Scroll down for Analytics & Transfer Log" button) to view the Space Saved
+       bar chart and filter transfers via the top search input.
+     - Switch to "Decompress" to upload a .huff file and restore the original
+       byte-exact file verified by CRC32.
+
+================================================================================
+END OF DOCUMENTATION
+================================================================================

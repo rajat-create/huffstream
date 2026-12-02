@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    
+    <linearGradient id="huffGrad" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1FD180" />
+      <stop offset="100%" stop-color="#0D9F5E" />
+    </linearGradient>
+    
+    <linearGradient id="borderGrad" x1="0" y1="0" x2="0" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.0" />
+    </linearGradient>
+  </defs>
+
+  
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#huffGrad)" />
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="15.25" stroke="url(#borderGrad)" stroke-width="1.5" />
+
+  
+  <rect x="15" y="18" width="6" height="28" rx="3" fill="#FFFFFF" />
+  <rect x="15" y="18" width="12" height="5" rx="2.5" fill="#FFFFFF" fill-opacity="0.6" />
+  <rect x="15" y="41" width="12" height="5" rx="2.5" fill="#FFFFFF" fill-opacity="0.6" />
+
+  
+  <path d="M21 32H38" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" />
+
+  
+  <rect x="43" y="18" width="6" height="28" rx="3" fill="#FFFFFF" />
+  <circle cx="36" cy="22.5" r="3.5" fill="#FFFFFF" />
+  <circle cx="36" cy="41.5" r="3.5" fill="#FFFFFF" />
+  
+  
+  <path d="M29 32L35 23.5M29 32L35 40.5" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-opacity="0.85" />
+</svg>

@@ -1,0 +1,22 @@
+# Compiled binaries & object files
+*.exe
+*.o
+*.obj
+*.out
+*.pdb
+*.ilk
+
+# Temporary / test output files
+*.lztok
+*.huff
+*.tmp
+temp/
+__pycache__/
+.pytest_cache/
+
+# Editor / OS junk
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

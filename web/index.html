@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HuffStream — Streaming Compression Dashboard</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='64' y2='64' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%231FD180'/%3E%3Cstop offset='100%25' stop-color='%230D9F5E'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='2' y='2' width='60' height='60' rx='16' fill='url(%23g)'/%3E%3Crect x='15' y='18' width='6' height='28' rx='3' fill='%23FFF'/%3E%3Crect x='15' y='18' width='12' height='5' rx='2.5' fill='%23FFF' fill-opacity='0.6'/%3E%3Crect x='15' y='41' width='12' height='5' rx='2.5' fill='%23FFF' fill-opacity='0.6'/%3E%3Cpath d='M21 32H38' stroke='%23FFF' stroke-width='5' stroke-linecap='round'/%3E%3Crect x='43' y='18' width='6' height='28' rx='3' fill='%23FFF'/%3E%3Ccircle cx='36' cy='22.5' r='3.5' fill='%23FFF'/%3E%3Ccircle cx='36' cy='41.5' r='3.5' fill='%23FFF'/%3E%3Cpath d='M29 32L35 23.5M29 32L35 40.5' stroke='%23FFF' stroke-width='2.5' stroke-linecap='round' stroke-opacity='0.85'/%3E%3C/svg%3E"
+  />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sticky Left Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-logo" aria-hidden="true">H</div>
+        <div>
+          <div class="brand-name">HuffStream</div>
+          <div class="brand-sub">SaaS Engine Console</div>
+        </div>
+      </div>
+
+      <button class="cta-pill" id="newStreamBtn" type="button">+ New Stream</button>
+
+      <nav class="side-nav" aria-label="Primary">
+        <button class="nav-item active" data-nav="dashboard" type="button">
+          <span class="nav-ico">◫</span>
+          <span>1 · Stream Console</span>
+        </button>
+        <button class="nav-item" data-nav="compress" id="navCompress" type="button">
+          <span class="nav-ico">⇣</span>
+          <span>Compress (.huff)</span>
+        </button>
+        <button class="nav-item" data-nav="decompress" id="navDecompress" type="button">
+          <span class="nav-ico">⇡</span>
+          <span>Decompress</span>
+        </button>
+        <button class="nav-item" data-nav="analytics" type="button">
+          <span class="nav-ico">▤</span>
+          <span>2 · Analytics &amp; Logs</span>
+        </button>
+        <button class="nav-item" data-nav="telemetry" type="button">
+          <span class="nav-ico">⚡</span>
+          <span>Telemetry Headers</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="engine-card">
+          <div class="engine-head">
+            <span class="status-dot" id="healthDot"></span>
+            <span id="healthStatus">Checking engine…</span>
+          </div>
+          <p class="engine-meta">O(1) RAM · 64KB Chunks<br />Modes: 0x00 · 0x01 · 0x02 · 0x03</p>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Scrollable 2-Section Workspace -->
+    <main class="main-area">
+      <!-- SECTION 1: Stream Console & Real-Time Telemetry -->
+      <section class="page-section section-one" id="sectionOne">
+        <header class="topbar">
+          <div class="page-title-wrap">
+            <h1>Stream Console</h1>
+          </div>
+
+          <div class="search-wrap">
+            <span class="search-ico">⌕</span>
+            <input
+              type="search"
+              id="logSearch"
+              placeholder="Search transfers by filename, mode, or CRC32..."
+              aria-label="Search transfers"
+            />
+          </div>
+
+          <div class="topbar-actions">
+            <div class="segmented" role="tablist">
+              <button class="seg-btn active" data-mode="compress" id="tabCompress" type="button">Compress</button>
+              <button class="seg-btn" data-mode="decompress" id="tabDecompress" type="button">Decompress</button>
+            </div>
+            <div class="count-pill" title="Completed transfers this session">
+              <span class="count-dot"></span>
+              <span id="sessionCount">0</span> Runs
+            </div>
+          </div>
+        </header>
+
+        <!-- Top 4 Colored-Accent KPI Cards -->
+        <div class="kpi-row" aria-label="Stream Telemetry KPIs">
+          <article class="kpi-card accent-purple">
+            <div class="kpi-body">
+              <div>
+                <div class="kpi-value" id="kpiMode">—</div>
+                <div class="kpi-label" id="kpiModeSub">Awaiting stream</div>
+              </div>
+              <div class="kpi-icon purple">★</div>
+            </div>
+          </article>
+
+          <article class="kpi-card accent-amber">
+            <div class="kpi-body">
+              <div>
+                <div class="kpi-value" id="mOrigSize">—</div>
+                <div class="kpi-label">Original Size</div>
+              </div>
+              <div class="kpi-icon amber">▤</div>
+            </div>
+          </article>
+
+          <article class="kpi-card accent-magenta">
+            <div class="kpi-body">
+              <div>
+                <div class="kpi-value" id="mOutSize">—</div>
+                <div class="kpi-label">Output Size</div>
+              </div>
+              <div class="kpi-icon magenta">❖</div>
+            </div>
+          </article>
+
+          <article class="kpi-card accent-cyan">
+            <div class="kpi-body">
+              <div>
+                <div class="kpi-value" id="mTime">—</div>
+                <div class="kpi-label">Engine Time</div>
+              </div>
+              <div class="kpi-icon cyan">⏱</div>
+            </div>
+          </article>
+        </div>
+
+        <!-- Primary Workspace Grid -->
+        <div class="bento-grid">
+          <div class="card upload-card" id="uploaderSection">
+            <div class="card-header">
+              <div>
+                <h2>Streaming File Processor</h2>
+                <p class="card-sub">Multipart chunked upload streamed directly to UUID temp files</p>
+              </div>
+              <span class="mode-badge neutral" id="modeBadge">Ready</span>
+            </div>
+
+            <div class="dropzone" id="dropzone">
+              <input type="file" id="fileInput" hidden />
+              <div class="drop-icon">☁</div>
+              <p class="drop-title" id="dropTitle">Drop a file here or click to browse</p>
+              <p class="drop-hint" id="dropHint">Supports 0-byte, raw binary, RLE, Canonical Huffman, and LZ77 streams</p>
+              <div class="selected-file" id="selectedFile" hidden></div>
+            </div>
+
+            <div class="actions">
+              <button class="btn primary" id="startBtn" type="button" disabled>Compress &amp; Stream</button>
+              <button class="btn secondary" id="downloadBtn" type="button" hidden>Download Result</button>
+            </div>
+
+            <div class="progress-block" id="progressBlock" hidden>
+              <div class="progress-row">
+                <span>Upload Stream</span>
+                <span id="uploadPct">0%</span>
+              </div>
+              <div class="bar"><div class="fill upload-fill" id="uploadBar"></div></div>
+
+              <div class="progress-row">
+                <span>Download Stream</span>
+                <span id="downloadPct">0%</span>
+              </div>
+              <div class="bar"><div class="fill download-fill" id="downloadBar"></div></div>
+            </div>
+
+            <div class="error-banner" id="errorBanner" hidden></div>
+          </div>
+
+          <div class="col-right">
+            <div class="card gauge-card">
+              <div class="card-header">
+                <div>
+                  <h2>Latest Reduction</h2>
+                  <p class="card-sub">Pre-calculation &amp; CRC32 check</p>
+                </div>
+              </div>
+
+              <div class="donut-wrap">
+                <svg class="donut-svg" viewBox="0 0 140 140" aria-hidden="true">
+                  <circle class="donut-track" cx="70" cy="70" r="54" />
+                  <circle class="donut-ring" id="donutRing" cx="70" cy="70" r="54" />
+                </svg>
+                <div class="donut-center">
+                  <div class="donut-pct" id="mRatio">0%</div>
+                  <div class="donut-sub">Saved</div>
+                </div>
+              </div>
+
+              <div class="mini-stats">
+                <div class="mini-stat">
+                  <span class="mini-label">Unique Symbols</span>
+                  <span class="mini-val" id="mSymbols">—</span>
+                </div>
+                <div class="mini-stat">
+                  <span class="mini-label">CRC32</span>
+                  <span class="mini-val mono" id="mCrc">—</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="card telemetry-card" id="telemetrySection">
+              <div class="telemetry-banner">
+                <div>
+                  <h2>Telemetry Header Parser</h2>
+                  <p>Live HTTP headers at HEADERS_RECEIVED</p>
+                </div>
+                <span class="pulse-chip">HTTP/1.1</span>
+              </div>
+              <pre class="raw-headers" id="rawHeaders">No telemetry headers received yet.</pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="scroll-cue-wrap">
+          <button class="scroll-cue" id="scrollToSectionTwo" type="button">
+            <span>Scroll down for Analytics &amp; Transfer Log</span>
+            <span class="scroll-arrow">↓</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- SECTION 2: Appears on Scroll Down (Analytics Chart + Transfer Log) -->
+      <section class="page-section section-two" id="sectionTwo">
+        <div class="section-two-header">
+          <div>
+            <h2>Analytics &amp; Transfer Log</h2>
+            <p class="card-sub">Session compression bars, mode breakdown, and verified stream audit</p>
+          </div>
+          <button class="scroll-cue subtle" id="scrollToSectionOne" type="button">
+            <span>↑ Back to Stream Console</span>
+          </button>
+        </div>
+
+        <div class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2>Space Saved Per Stream</h2>
+              <p class="card-sub">Real-time compression efficiency across recent transfers</p>
+            </div>
+            <div class="chart-stat">
+              <span class="chart-big" id="avgSaved">0%</span>
+              <span class="chart-tag">Avg Saved</span>
+            </div>
+          </div>
+          <div class="bar-chart" id="barChart">
+            <div class="chart-empty">Run a compression or decompression stream to populate live bars.</div>
+          </div>
+        </div>
+
+        <div class="card history-card" id="historySection">
+          <div class="card-header">
+            <div>
+              <h2>Transfer Log</h2>
+              <p class="card-sub">Session stream audit with parsed headers and integrity checksums</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Operation</th>
+                  <th>Filename</th>
+                  <th>Mode</th>
+                  <th>Original</th>
+                  <th>Output</th>
+                  <th>Saved</th>
+                  <th>Engine Time</th>
+                  <th>CRC32</th>
+                </tr>
+              </thead>
+              <tbody id="historyBody">
+                <tr class="empty-row"><td colspan="8">No transfers yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
