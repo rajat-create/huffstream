@@ -73,7 +73,7 @@
             <input
               type="search"
               id="logSearch"
-              placeholder="Search transfers by filename, mode, or CRC32..."
+              placeholder="Search prefix by filename or 0xCRC32..."
               aria-label="Search transfers"
             />
           </div>
@@ -83,7 +83,7 @@
               <button class="seg-btn active" data-mode="compress" id="tabCompress" type="button">Compress</button>
               <button class="seg-btn" data-mode="decompress" id="tabDecompress" type="button">Decompress</button>
             </div>
-            <div class="count-pill" title="Completed transfers this session">
+            <div class="count-pill" title="Total persisted transfers">
               <span class="count-dot"></span>
               <span id="sessionCount">0</span> Runs
             </div>
@@ -274,10 +274,12 @@
                   <th>Saved</th>
                   <th>Engine Time</th>
                   <th>CRC32</th>
+                  <th>Note</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody id="historyBody">
-                <tr class="empty-row"><td colspan="8">No transfers yet.</td></tr>
+                <tr class="empty-row"><td colspan="10">No transfers yet.</td></tr>
               </tbody>
             </table>
           </div>
