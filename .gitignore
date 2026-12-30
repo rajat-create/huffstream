@@ -1,4 +1,22 @@
-# Compiled binaries & object files
+# Node.js
+node_modules/
+npm-debug.log*
+.env
+.env.local
+
+# Local databases & temp storage
+data/
+*.db
+*.db-shm
+*.db-wal
+temp/
+*.lztok
+*.huff
+*.tmp
+*.upload
+*.dec
+
+# Compiled binaries & object files (legacy-cpp)
 *.exe
 *.o
 *.obj
@@ -6,15 +24,9 @@
 *.pdb
 *.ilk
 
-# Temporary / test output files
-*.lztok
-*.huff
-*.tmp
-temp/
+# Python / OS / IDE
 __pycache__/
 .pytest_cache/
-
-# Editor / OS junk
 .vs/
 .vscode/
 .idea/

@@ -854,6 +854,45 @@ tbody tr:hover:not(.empty-row) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
+.row-note {
+  max-width: 160px;
+  color: var(--muted);
+  font-size: 0.8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-actions {
+  display: flex;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.tbl-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: #334155;
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tbl-btn:hover {
+  background: var(--surface-soft);
+}
+
+.tbl-btn.danger {
+  color: #b91c1c;
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.tbl-btn.danger:hover {
+  background: rgba(239, 68, 68, 0.08);
+}
+
 /* Responsive */
 @media (max-width: 1080px) {
   .kpi-row {

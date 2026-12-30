@@ -3,7 +3,7 @@
   let selectedFile = null;
   let lastDownloadUrl = null;
   let lastDownloadName = "output.bin";
-  const historyItems = [];
+  let searchTimer = null;
 
   const healthDot = document.getElementById("healthDot");
   const healthStatus = document.getElementById("healthStatus");
@@ -63,10 +63,11 @@
   }
 
   function shortModeCode(code) {
-    if (code === "0") return "0x00";
-    if (code === "1") return "0x01";
-    if (code === "2") return "0x02";
-    if (code === "3") return "0x03";
+    const str = String(code);
+    if (str === "0") return "0x00";
+    if (str === "1") return "0x01";
+    if (str === "2") return "0x02";
+    if (str === "3") return "0x03";
     return "—";
   }
 
@@ -84,21 +85,27 @@
     return { raw, map };
   }
 
+  function showError(msg) {
+    errorBanner.textContent = msg;
+    errorBanner.hidden = false;
+  }
+
   function applyModeBadge(modeCode, modeLabel) {
     modeBadge.className = "mode-badge";
-    if (modeCode === "0") {
+    const code = String(modeCode);
+    if (code === "0") {
       modeBadge.classList.add("raw");
-    } else if (modeCode === "1") {
+    } else if (code === "1") {
       modeBadge.classList.add("huff");
-    } else if (modeCode === "2") {
+    } else if (code === "2") {
       modeBadge.classList.add("rle");
-    } else if (modeCode === "3") {
+    } else if (code === "3") {
       modeBadge.classList.add("lz77");
     } else {
       modeBadge.classList.add("neutral");
     }
     modeBadge.textContent = modeLabel || "Unknown";
-    kpiMode.textContent = shortModeCode(modeCode);
+    kpiMode.textContent = shortModeCode(code);
     kpiModeSub.textContent = modeLabel || "Stream complete";
   }
 
@@ -110,67 +117,188 @@
     mRatio.textContent = Number.isFinite(rawPct) ? `${rawPct.toFixed(1)}%` : "0%";
   }
 
-  function renderBarChart() {
-    const recent = historyItems.slice(0, 12).reverse();
+  function renderBarChart(analytics) {
+    const recent = Array.isArray(analytics?.recent) ? analytics.recent : [];
+    const avg = Number(analytics?.summary?.avgCompressionRatio || 0);
+    const total = Number(analytics?.summary?.totalRuns || 0);
+    sessionCount.textContent = String(total);
+
+    barChart.textContent = "";
     if (recent.length === 0) {
-      barChart.innerHTML =
-        '<div class="chart-empty">Run a compression or decompression stream to populate live bars.</div>';
+      const empty = document.createElement("div");
+      empty.className = "chart-empty";
+      empty.textContent = "Run a compression or decompression stream to populate live bars.";
+      barChart.appendChild(empty);
       avgSaved.textContent = "0%";
       return;
     }
 
-    let sum = 0;
-    barChart.innerHTML = "";
     for (const item of recent) {
-      const val = Math.max(0, Math.min(100, parseFloat(item.ratio) || 0));
-      sum += val;
+      const val = Math.max(0, Math.min(100, Number(item.compression_ratio) || 0));
       const col = document.createElement("div");
       col.className = "bar-col";
-      col.title = `${item.filename}: ${val.toFixed(2)}% saved (${item.mode})`;
+      col.title = `${item.filename}: ${val.toFixed(2)}% saved (${item.mode_name})`;
 
-      const heightPct = Math.max(8, val);
-      col.innerHTML = `
-        <div class="bar-track">
-          <div class="bar-stick" style="height:${heightPct.toFixed(1)}%"></div>
-        </div>
-        <span class="bar-lbl">${item.filename}</span>
-      `;
+      const track = document.createElement("div");
+      track.className = "bar-track";
+      const stick = document.createElement("div");
+      stick.className = "bar-stick";
+      stick.style.height = `${Math.max(8, val).toFixed(1)}%`;
+      track.appendChild(stick);
+
+      const lbl = document.createElement("span");
+      lbl.className = "bar-lbl";
+      lbl.textContent = item.filename;
+
+      col.appendChild(track);
+      col.appendChild(lbl);
       barChart.appendChild(col);
     }
-    avgSaved.textContent = `${(sum / recent.length).toFixed(1)}%`;
+
+    avgSaved.textContent = `${avg.toFixed(1)}%`;
   }
 
-  function renderHistoryTable() {
-    const q = (logSearch.value || "").trim().toLowerCase();
-    const filtered = historyItems.filter((item) => {
-      if (!q) return true;
-      return (
-        item.filename.toLowerCase().includes(q) ||
-        item.mode.toLowerCase().includes(q) ||
-        item.crc.toLowerCase().includes(q) ||
-        item.op.toLowerCase().includes(q)
-      );
-    });
+  function renderEmptyTable(message) {
+    historyBody.textContent = "";
+    const tr = document.createElement("tr");
+    tr.className = "empty-row";
+    const td = document.createElement("td");
+    td.colSpan = 10;
+    td.textContent = message;
+    tr.appendChild(td);
+    historyBody.appendChild(tr);
+  }
 
-    if (filtered.length === 0) {
-      historyBody.innerHTML = '<tr class="empty-row"><td colspan="8">No matching transfers.</td></tr>';
+  function renderHistoryTable(items) {
+    if (!Array.isArray(items) || items.length === 0) {
+      renderEmptyTable("No matching transfers.");
       return;
     }
 
-    historyBody.innerHTML = "";
-    for (const entry of filtered) {
+    historyBody.textContent = "";
+    for (const entry of items) {
       const tr = document.createElement("tr");
-      tr.innerHTML = `
-        <td>${entry.op}</td>
-        <td class="mono">${entry.filename}</td>
-        <td>${entry.mode}</td>
-        <td>${formatBytes(entry.orig)}</td>
-        <td>${formatBytes(entry.out)}</td>
-        <td>${entry.ratio}%</td>
-        <td>${entry.ms} ms</td>
-        <td class="mono">${entry.crc}</td>
-      `;
+
+      const tdOp = document.createElement("td");
+      tdOp.textContent = entry.operation === "compress" ? "Compress" : "Decompress";
+
+      const tdFile = document.createElement("td");
+      tdFile.className = "mono";
+      tdFile.textContent = entry.filename;
+
+      const tdMode = document.createElement("td");
+      tdMode.textContent = entry.mode_name;
+
+      const tdOrig = document.createElement("td");
+      tdOrig.textContent = formatBytes(entry.original_size);
+
+      const tdOut = document.createElement("td");
+      tdOut.textContent = formatBytes(entry.output_size);
+
+      const tdRatio = document.createElement("td");
+      tdRatio.textContent = `${Number(entry.compression_ratio).toFixed(2)}%`;
+
+      const tdTime = document.createElement("td");
+      tdTime.textContent = `${Number(entry.elapsed_ms).toFixed(3)} ms`;
+
+      const tdCrc = document.createElement("td");
+      tdCrc.className = "mono";
+      tdCrc.textContent = entry.crc32;
+
+      const tdNote = document.createElement("td");
+      tdNote.className = "row-note";
+      tdNote.textContent = entry.note || "—";
+      if (entry.note) tdNote.title = entry.note;
+
+      const tdActions = document.createElement("td");
+      const actionWrap = document.createElement("div");
+      actionWrap.className = "row-actions";
+
+      const noteBtn = document.createElement("button");
+      noteBtn.type = "button";
+      noteBtn.className = "tbl-btn";
+      noteBtn.textContent = "Note";
+      noteBtn.addEventListener("click", () => handleEditNote(entry));
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "tbl-btn danger";
+      delBtn.textContent = "Delete";
+      delBtn.addEventListener("click", () => handleDeleteTransfer(entry.id));
+
+      actionWrap.appendChild(noteBtn);
+      actionWrap.appendChild(delBtn);
+      tdActions.appendChild(actionWrap);
+
+      tr.append(tdOp, tdFile, tdMode, tdOrig, tdOut, tdRatio, tdTime, tdCrc, tdNote, tdActions);
       historyBody.appendChild(tr);
+    }
+  }
+
+  async function refreshAnalytics() {
+    try {
+      const res = await fetch("/api/analytics");
+      if (!res.ok) return;
+      const data = await res.json();
+      renderBarChart(data);
+    } catch (_) {
+      // Keep UI usable if analytics request fails transiently
+    }
+  }
+
+  async function refreshTransfers() {
+    const q = (logSearch.value || "").trim();
+    const params = new URLSearchParams({ limit: "50" });
+    if (q) params.set("q", q);
+
+    try {
+      const res = await fetch(`/api/transfers?${params.toString()}`);
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        showError(errBody.error || `Failed to load transfers (HTTP ${res.status})`);
+        return;
+      }
+      const data = await res.json();
+      renderHistoryTable(data.items);
+    } catch (_) {
+      renderEmptyTable("Unable to load transfer history.");
+    }
+  }
+
+  async function handleEditNote(entry) {
+    const nextNote = window.prompt(`Update note for ${entry.filename}:`, entry.note || "");
+    if (nextNote === null) return;
+
+    try {
+      const res = await fetch(`/api/transfers/${encodeURIComponent(entry.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ note: nextNote }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        showError(errBody.error || `Failed to update note (HTTP ${res.status})`);
+        return;
+      }
+      await refreshTransfers();
+    } catch (_) {
+      showError("Network error while updating note.");
+    }
+  }
+
+  async function handleDeleteTransfer(id) {
+    try {
+      const res = await fetch(`/api/transfers/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        showError(errBody.error || `Failed to delete transfer (HTTP ${res.status})`);
+        return;
+      }
+      await Promise.all([refreshTransfers(), refreshAnalytics()]);
+    } catch (_) {
+      showError("Network error while deleting transfer.");
     }
   }
 
@@ -206,7 +334,6 @@
     }
   }
 
-  // Reveal Section 2 smoothly as user scrolls down
   if ("IntersectionObserver" in window) {
     const observer = new IntersectionObserver(
       (entries) => {
@@ -273,11 +400,14 @@
   });
 
   logSearch.addEventListener("input", () => {
-    renderHistoryTable();
-    if (logSearch.value.trim().length > 0) {
-      sectionTwo.classList.add("is-visible");
-      sectionTwo.scrollIntoView({ behavior: "smooth" });
-    }
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      refreshTransfers();
+      if (logSearch.value.trim().length > 0) {
+        sectionTwo.classList.add("is-visible");
+        sectionTwo.scrollIntoView({ behavior: "smooth" });
+      }
+    }, 220);
   });
 
   dropzone.addEventListener("click", () => fileInput.click());
@@ -386,8 +516,7 @@
           const parsed = JSON.parse(text);
           if (parsed.error) msg = parsed.error;
         } catch (_) {}
-        errorBanner.textContent = msg;
-        errorBanner.hidden = false;
+        showError(msg);
         return;
       }
 
@@ -404,25 +533,12 @@
       downloadBtn.textContent = `Download ${lastDownloadName}`;
       downloadBtn.hidden = false;
 
-      historyItems.unshift({
-        op: operation === "compress" ? "Compress" : "Decompress",
-        filename: selectedFile.name,
-        mode: t["x-huff-mode"] || "—",
-        orig: t["x-original-size"],
-        out: t["x-output-size"],
-        ratio: t["x-compression-ratio"] || "0.00",
-        ms: t["x-elapsed-ms"] || "0",
-        crc: t["x-crc32"] || "—",
-      });
-      sessionCount.textContent = String(historyItems.length);
-      renderBarChart();
-      renderHistoryTable();
+      await Promise.all([refreshTransfers(), refreshAnalytics()]);
     };
 
     xhr.onerror = () => {
       startBtn.disabled = false;
-      errorBanner.textContent = "Network error while streaming request.";
-      errorBanner.hidden = false;
+      showError("Network error while streaming request.");
     };
 
     xhr.send(formData);
@@ -431,10 +547,16 @@
   fetch("/api/health")
     .then((r) => r.json())
     .then((data) => {
-      healthDot.classList.add("online");
-      healthStatus.textContent = `Online · ${data.engine}`;
+      if (data.status === "ok") {
+        healthDot.classList.add("online");
+        healthStatus.textContent = `Online · ${data.engine} (${data.db})`;
+      } else {
+        healthStatus.textContent = `Degraded · ${data.db} disconnected`;
+      }
     })
     .catch(() => {
       healthStatus.textContent = "Engine Offline";
     });
+
+  Promise.all([refreshTransfers(), refreshAnalytics()]);
 })();

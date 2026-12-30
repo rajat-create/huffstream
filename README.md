@@ -1,137 +1,101 @@
-# HuffStream
+# HuffStream (Node.js Backend)
 
-**HuffStream** is an O(1)-RAM streaming HTTP compression/decompression server and hardened C++17 engine supporting **Raw Store (`0x00`)**, **Canonical Huffman (`0x01`)**, **RLE Fast-Path (`0x02`)**, and **Bounded-Window LZ77 + Canonical Huffman (`0x03`)**.
-https://huffstream.onrender.com/
+**HuffStream** is an O(1)-RAM streaming HTTP compression/decompression REST API built with **Node.js, Express 5, Worker Threads, and MongoDB (Mongoose)** — with a pluggable **SQLite** adapter (`node:sqlite`) for zero-setup offline runs.
+
+It implements a pure Node.js streaming engine that is **100% byte-for-byte compatible** with the original C++17 `.huff` v1 container format (preserved under `legacy-cpp/`) across all 4 modes:
+- **`0x00` — Raw Store** (0-byte, 1-byte, single-symbol `<= 19 B`, or incompressible inputs)
+- **`0x01` — Canonical Huffman** (skewed i.i.d. data, 32-bit Kraft-capped canonical codebook)
+- **`0x02` — RLE Fast-Path** (single-symbol payloads `>= 20 B` compressed to 19 bytes)
+- **`0x03` — LZ77 + Canonical Huffman** (64KB sliding window, 16K hash-chain matcher)
+
 ---
 
 ## Architecture
 
-```text
-CLIENT LAYER (Browser UI - 2-Section SaaS Dashboard)
-   ┌───────────────────────────────────────────────────────────────────┐
-   │ • Multipart Stream Upload   • Real-time Telemetry Header Parser   │
-   │ • Section 1: Stream Console • Section 2: Analytics & Transfer Log │
-   └─────────────────────────────────┬─────────────────────────────────┘
-                                     │ Chunked HTTP Stream
-                                     ▼
-                         SERVER LAYER (cpp-httplib)
-   ┌───────────────────────────────────────────────────────────────────┐
-   │ • ContentReceiver (Streams network chunks -> disk, O(1) RAM)      │
-   │ • ScopedTempFile (UUID naming + RAII auto-cleanup on exception)   │
-   │ • ContentProvider (Streams output disk -> network, O(1) RAM)      │
-   └─────────────────────────────────┬─────────────────────────────────┘
-                                     │
-                                     ▼
-                     HARDENED ENGINE LAYER (C++17)
-   ┌───────────────────────────────────────────────────────────────────┐
-   │ 1. Pass 1 (64KB Chunks) -> Freq Table + IEEE CRC32                │
-   │ 2. Contiguous Arena + Deterministic Tie-Breaker Heap + Kraft Cap  │
-   │ 3. Pre-Calculation Check (Modes 0x00 / 0x01 / 0x02 / 0x03)        │
-   │ 4. 64-bit Register BitWriter / BitReader (uint64_t, no strings)   │
-   └───────────────────────────────────────────────────────────────────┘
-```
+- **Layered Express Structure:** `routes -> controllers -> services -> repositories -> models/db`
+- **Non-Blocking Compression:** Heavy LZ77/Huffman/CRC32 work runs in a bounded `node:worker_threads` pool (`src/engine/workerPool.js`), keeping `/api/health` and concurrent requests responsive.
+- **Fast Bit I/O:** `src/engine/bitStream.js` uses two unsigned 32-bit registers (`hi`, `lo`) — `BigInt` is restricted to the Kraft sum (`1n << 32n`) and 8-byte `original_size` header.
+- **Race-Free Streaming & Temp Cleanup:** Uses `node:stream/promises` `pipeline()` for both multipart (`busboy`) and raw body uploads (enforcing `MAX_UPLOAD_BYTES` with HTTP `413`), and awaits read-stream `'close'` before unlinking temp files on Windows/POSIX.
+- **Dual Database Support (Repository Pattern):**
+  - **MongoDB + Mongoose** (`DB_CLIENT=mongodb`, default) with schema validation, enums, indexes (`filename_lower`, `crc32`, `created_at`), and `$facet` aggregation analytics.
+  - **SQLite** (`DB_CLIENT=sqlite` via built-in `node:sqlite`) implementing the identical repository interface for zero-setup local runs/tests.
+- **CORS-Safe Telemetry:** Explicitly exposes all `X-Huff-*`, `X-Transfer-Id`, `X-Audit-Status`, and `Content-Disposition` headers in `cors()`.
 
 ---
 
-## Smart Container Format & Modes (`0x00`–`0x03`)
+## Quick Start
 
-Every compressed `.huff` container starts with an **18-byte little-endian header**:
+### Prerequisites
+- **Node.js `>= 22.13.0`** (uses built-in `node:sqlite` for the offline adapter and `node:test` for tests; Node 24+ runs without experimental warnings).
+- **MongoDB** (local `mongod` or MongoDB Atlas) when running with `DB_CLIENT=mongodb`.
 
-| Offset | Size | Field | Description |
-| --- | --- | --- | --- |
-| `0` | 4 B | Magic | `"HUFF"` (`0x48 0x55 0x46 0x46`) |
-| `4` | 1 B | Version | `0x01` |
-| `5` | 1 B | Mode | `0x00`, `0x01`, `0x02`, or `0x03` |
-| `6` | 8 B | `original_size` | Uncompressed payload length (`uint64_t` LE) |
-| `14` | 4 B | `crc32` | IEEE 802.3 CRC32 of original bytes (`uint32_t` LE) |
+### Install & Configure
 
-### Compression Modes & Selection Priority
+```bash
+npm install
+cp .env.example .env
+```
 
-1. **`0x02` — RLE Fast-Path (`Mode::RleFastPath`)**
-   - Selected when `unique_symbols == 1` and `19 < original_size`.
-   - Stores a single byte (`uint8_t symbol`) after the header; decompressor reconstructs `original_size` bytes in 64KB chunks.
-2. **`0x03` — LZ77 + Canonical Huffman (`Mode::Lz77CanonicalHuffman`)**
-   - Selected when `unique_symbols >= 2`, `original_size >= 32`, and its exact predicted size is smaller than both `0x01` and `original_size`.
-   - Uses a bounded **64KB sliding history window**, 16K-bucket 3-byte hash-chain matcher (`kMaxChain = 32`, match lengths `3..258`, distances `1..65535`), and an RAII-guarded `.lztok` stream to keep RAM O(1).
-   - Serializes a 284-byte literal/length codebook (`0..255` literals + `256..283` length buckets) and a 32-byte distance codebook (`0..31`), followed by the bit-packed token stream.
-3. **`0x01` — Canonical Huffman (`Mode::CanonicalHuffman`)**
-   - Selected when `0x01` is smaller than `original_size` and `0x03` does not beat `0x01` (e.g., skewed i.i.d. distributions without long repeated substrings).
-   - Serializes a 256-byte canonical code-length table (1 byte per symbol, max 32-bit codes via Kraft redistribution) followed by the MSB-first 64-bit packed bitstream.
-4. **`0x00` — Raw Store (`Mode::RawStore`)**
-   - Selected for 0-byte inputs, 1-byte inputs, or incompressible/random data where `Compressed >= Original`.
-   - Streams raw bytes directly without inflation.
+Edit `.env`:
+- **MongoDB (default):** set `DB_CLIENT=mongodb` and `MONGO_URI=mongodb://127.0.0.1:27017/huffstream`
+- **Offline SQLite fallback:** set `DB_CLIENT=sqlite` (stores data in `./data/huffstream.db`)
+
+### Run
+
+```bash
+npm start      # Production start
+npm run dev    # Auto-reload via node --watch
+```
+
+Open `http://127.0.0.1:8080/` in your browser for the dashboard (persisted analytics chart, transfer audit log, prefix search, inline note editing, and delete actions).
+
+---
+
+## REST API Endpoints
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/api/health` | Engine (`huffstream-node`), active `db` (`mongodb`/`sqlite`), connectivity, worker pool size |
+| `POST` | `/api/compress` | Multipart or raw stream upload -> `.huff` stream + `X-Huff-*`, `X-Transfer-Id`, `X-Audit-Status` |
+| `POST` | `/api/decompress` | Multipart or raw `.huff` upload -> CRC32-verified restored stream + telemetry headers |
+| `GET` | `/api/transfers` | List & filter logs (`?q=`, `?operation=`, `?mode=`, `?limit=`, `?offset=`; prefix search capped at 100 chars) |
+| `GET` | `/api/transfers/:id` | Fetch single transfer audit record |
+| `PATCH` | `/api/transfers/:id` | Update optional `note` field (max 500 chars) |
+| `DELETE` | `/api/transfers/:id` | Delete a transfer record |
+| `GET` | `/api/analytics` | Totals, bytes saved, avg ratio, mode breakdown, and newest 12 chronological entries |
+
+### Audit Resilience (`STRICT_AUDIT_PERSIST`)
+- `false` *(default)*: if saving the audit log fails after compression completes, the error is logged, `X-Audit-Status: skipped` is returned (`X-Transfer-Id` omitted), and the verified file still downloads cleanly.
+- `true`: returns HTTP `503` if the audit insert fails.
+
+---
+
+## Testing
+
+```bash
+npm test            # Unit + integration tests (uses SQLite by default)
+npm run test:unit   # CRC32, BitStream (hi/lo), HuffEngine, Mongoose schema validation
+npm run test:api    # Streaming, 413 limits, 10 concurrent uploads, CRUD, analytics, CORS
+npm run test:compat # Compiles legacy-cpp/ with g++ & verifies byte-for-byte Node <-> C++ parity
+npm run test:all    # Runs everything above
+```
+
+To also run the live MongoDB/Mongoose integration test inside `tests/integration/api.test.js`:
+
+```powershell
+$env:TEST_MONGO_URI="mongodb://127.0.0.1:27017/huffstream_test"; npm run test:api
+```
 
 ---
 
 ## Project Layout
 
-- `include/huff_engine.hpp`, `src/huff_engine.cpp` — Hardened compression/decompression engine (`0x00`–`0x03`)
-- `include/scoped_temp_file.hpp` — UUID v4 RAII temp file lifecycle manager
-- `src/server_main.cpp` — `cpp-httplib` streaming HTTP server (`ContentReader` + `ContentProvider`)
-- `third_party/httplib.h` — Single-header `cpp-httplib`
-- `web/index.html`, `web/styles.css`, `web/app.js` — 2-section SaaS browser UI with real-time telemetry header parser
-- `tests/engine_unit_tests.cpp` — C++ unit tests for all 4 modes and boundary inputs
-- `tests/torture_test.py` — End-to-end HTTP + 10-concurrent-upload + leak-check verification suite
-- `build.ps1` — PowerShell build script (`g++ -std=c++17 -O2`)
-
----
-
-## Build & Run Instructions
-
-### Prerequisites
-- Windows with `g++` (MSYS2 UCRT64 / MinGW-w64, C++17)
-- Python 3.x with `requests` (for `tests/torture_test.py`)
-
-### Build
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1
-```
-
-This produces `huffstream_server.exe` and `engine_unit_tests.exe`.
-
-### Run the Server
-
-```powershell
-.\huffstream_server.exe --host 127.0.0.1 --port 8080 --web-dir .\web
-```
-
-Open `http://127.0.0.1:8080/` in your browser:
-- **Section 1 (Stream Console)**: Upload files via multipart stream, watch real-time `X-Huff-*` response headers at `HEADERS_RECEIVED`, and inspect the reduction donut gauge.
-- **Section 2 (Analytics & Transfer Log)**: Scroll down (or click **Scroll down for Analytics & Transfer Log**) to view the live bar chart and searchable transfer audit table.
-
-### HTTP API & Telemetry Headers
-
-- `GET /api/health` — Returns `{"status":"ok","engine":"huffstream-cpp17"}`
-- `POST /api/compress` — Multipart or raw stream upload -> returns compressed `.huff` stream
-- `POST /api/decompress` — Multipart or raw stream upload -> returns restored stream (verified via CRC32)
-
-Response telemetry headers:
-`X-Huff-Mode`, `X-Huff-Mode-Code`, `X-Original-Size`, `X-Compressed-Size`, `X-Output-Size`, `X-Compression-Ratio`, `X-Unique-Symbols`, `X-CRC32`, `X-Elapsed-Ms`.
-
----
-
-## Verification & Benchmark Notes
-
-Run tests after building:
-
-```powershell
-.\engine_unit_tests.exe
-python .\tests\torture_test.py
-```
-
-Observed results from `tests/torture_test.py` and `engine_unit_tests.exe`:
-
-| Workload | Mode Selected | Original Size | Compressed Size |
-| --- | --- | ---: | ---: |
-| `zero_byte.bin` | `0x00 (Raw Store)` | 0 B | 18 B |
-| `one_byte.bin` | `0x00 (Raw Store)` | 1 B | 19 B |
-| `ten_mb_AAA.bin` | `0x02 (RLE Fast-Path)` | 10,485,760 B | 19 B |
-| `random_2mb.bin` | `0x00 (Raw Store)` | 2,097,152 B | 2,097,170 B |
-| `iid_skewed_512k.bin` | `0x01 (Canonical Huffman)` | 524,288 B | 147,370 B |
-| `structured_1mb.json` | `0x03 (LZ77 + Canonical Huffman)` | 1,048,572 B | 6,477 B |
-| `conc_4_text_512k.txt` | `0x03 (LZ77 + Canonical Huffman)` | 525,000 B | 3,155 B |
-| `conc_7_text_1mb.log` | `0x03 (LZ77 + Canonical Huffman)` | 1,000,000 B | 5,700 B |
-| `conc_9_text_256k.csv` | `0x03 (LZ77 + Canonical Huffman)` | 258,000 B | 1,736 B |
-
-All 10 concurrent multi-MB multipart uploads pass SHA-256 round-trip verification with zero leaked temp files in `--temp-dir`.
+- `src/config/env.js` — Environment validation & defaults
+- `src/db/` — Mongoose connection (`mongoose.js`) and SQLite adapter (`sqlite.js`, `schema.sql`)
+- `src/models/transferModel.js` — Mongoose `Transfer` schema, indexes, validation, `toJSON` transform
+- `src/engine/` — Pure Node.js compression engine (`constants`, `crc32`, `bitStream`, `canonicalHuffman`, `lz77`, `huffEngine`) + `worker.js` / `workerPool.js`
+- `src/repositories/` — `MongoTransferRepository` (`$facet` analytics) & `SqliteTransferRepository`
+- `src/services/` — `CompressionService`, `TransferService`, `AnalyticsService`
+- `src/controllers/`, `src/routes/`, `src/middleware/` — Express MVC HTTP layer, `pipeline()` streaming uploads, error mapping
+- `web/` — SaaS browser dashboard integrated with persisted REST APIs
+- `legacy-cpp/` — Original C++17 engine & tests preserved for reference and cross-engine testing
